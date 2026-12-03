@@ -53,16 +53,20 @@ def password_from(runtime_env):
     raise SystemExit(f"no ODOO_API_PASSWORD in {runtime_env}")
 
 
-def login(base_url, user, password, settle):
+def login(base_url, user, password, settle, timeout=60.0):
     browser("open", f"{base_url}/web/login")
     time.sleep(settle)
     browser("fill", "input[name=login]", user)
     browser("fill", "input[name=password]", password)
     browser("press", "Enter")
     time.sleep(settle)
-    # Every screen would otherwise show the login page and pass vacuously.
-    if "/web/login" in browser("get", "url"):
-        raise SystemExit("ui-check: login failed (still on /web/login); check --login and --runtime-env")
+    # A loaded host can take far longer than --settle to leave the login page: poll the URL.
+    deadline = time.monotonic() + timeout
+    while "/web/login" in browser("get", "url"):
+        if time.monotonic() >= deadline:
+            # Every screen would otherwise show the login page and pass vacuously.
+            raise SystemExit("ui-check: login failed (still on /web/login); check --login and --runtime-env")
+        time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
 
 
 def check_screen(url, server_log, settle, screenshot=None):
@@ -90,6 +94,7 @@ def main(argv=None):
     parser.add_argument("--runtime-env", help="session runtime.env holding the login password (never printed)")
     parser.add_argument("--screenshot-dir", help="save one screenshot per screen here")
     parser.add_argument("--settle", type=float, default=4.0, help="seconds to wait after each load (Odoo never reaches networkidle)")
+    parser.add_argument("--login-timeout", type=float, default=60.0, help="seconds to wait for the login to leave /web/login")
     parser.add_argument("--json", metavar="FILE", help="write the result here")
     try:
         args = parser.parse_args(argv)
@@ -104,7 +109,7 @@ def main(argv=None):
     base = args.base_url.rstrip("/")
     if args.login:
         try:
-            login(base, args.login, password_from(args.runtime_env), args.settle)
+            login(base, args.login, password_from(args.runtime_env), args.settle, args.login_timeout)
         except SystemExit as failure:
             print(failure, file=sys.stderr)
             return 1
