@@ -15,7 +15,9 @@ case "$1" in
   console) [ "$2" = "--clear" ] && exit 0; [ -n "$FAKE_CONSOLE" ] && printf '%s\n' "$FAKE_CONSOLE"; echo "[log] ready";;
   errors) [ -n "$FAKE_ERRORS" ] && printf '%s\n' "$FAKE_ERRORS" || echo "No errors";;
   snapshot) echo "- heading \"Leads\""; [ -n "$FAKE_PAGE" ] && printf '%s\n' "$FAKE_PAGE";;
-  get) [ "$2" = url ] && echo "${FAKE_URL:-http://127.0.0.1:8718/odoo}";;
+  get) if [ "$2" = url ] && [ -n "$FAKE_URL_SEQ" ] && [ -s "$FAKE_URL_SEQ" ]; then
+         head -n 1 "$FAKE_URL_SEQ"; tail -n +2 "$FAKE_URL_SEQ" > "$FAKE_URL_SEQ.t"; mv "$FAKE_URL_SEQ.t" "$FAKE_URL_SEQ"
+       elif [ "$2" = url ]; then echo "${FAKE_URL:-http://127.0.0.1:8718/odoo}"; fi;;
   open) [ -n "$FAKE_SERVER_LINE" ] && printf '%s\n' "$FAKE_SERVER_LINE" >> "$FAKE_SERVER_LOG";;
 esac
 exit 0
@@ -124,5 +126,18 @@ def test_a_login_that_stays_on_the_login_page_fails(tmp_path):
     env, log, _ = setup(tmp_path, FAKE_URL="http://127.0.0.1:8718/web/login")
     session = tmp_path / "runtime.env"
     session.write_text("ODOO_API_PASSWORD=x\n")
-    result, report = run(tmp_path, env, log, "--login", "admin", "--runtime-env", str(session))
+    result, report = run(tmp_path, env, log, "--login", "admin", "--runtime-env", str(session), "--login-timeout", "1")
     assert result.returncode == 1 and "login failed" in result.stdout + result.stderr
+
+
+def test_a_slow_login_redirect_is_waited_for(tmp_path):
+    # A loaded host takes longer than --settle to leave /web/login after Enter (seen 3-Dec-2026
+    # with several sandboxes running): poll the URL instead of failing on the first look.
+    seq = tmp_path / "urls.txt"
+    seq.write_text("http://127.0.0.1:8718/web/login\n" * 3 + "http://127.0.0.1:8718/odoo\n")
+    env, log, _ = setup(tmp_path, FAKE_URL_SEQ=str(seq))
+    session = tmp_path / "runtime.env"
+    session.write_text("ODOO_API_PASSWORD=pw\n")
+    result, report = run(tmp_path, env, log, "--login", "admin", "--runtime-env", str(session), "--login-timeout", "10")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert report["passed"] is True
