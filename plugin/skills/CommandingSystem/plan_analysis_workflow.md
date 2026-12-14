@@ -32,6 +32,28 @@ If load fails, continue `/plan-analysis` with local workspace context and includ
 
 ---
 
+## Unattended input (ProKit Studio, CI)
+
+A run is **unattended** when it is started without a person at the keyboard (ProKit Studio runs
+`claude -p` / `codex exec`; CI scripts) and its prompt names an input file. Then:
+
+- **New module**: the requirement is in `<module>/docs/requirement_input.md` (the module folder and a
+  placeholder `__manifest__.py` already exist). Plan the module from that text.
+- **Change request**: the request is in `<module>/docs/change_requests/NNN.md`, first line `Status: new`.
+  Merge it into the existing PRD: keep existing requirement ids and ticked tasks, append new numbered
+  requirements to `docs/requirements.md`, update `docs/design.md`, append new `- [ ] Task N: ...` lines
+  to `docs/tasks.md`, then set the request's first line to `Status: planned`. Never regenerate or
+  re-number the PRD, never untick a done task.
+- **No questions.** Skip STEP 0's repository prompt and STEP 4's question round, and do not wait for
+  answers. Decide with the most conservative reading of the input and write every assumption and every
+  open question under a `## Open questions` heading in `docs/requirements.md`, one `- ` bullet each
+  (ProKit shows them to the person before coding starts).
+- The "docs already exist" menu does not apply: a new module writes the PRD; a change request appends.
+- Everything else (skills, live model discovery, persona, PRD files, module meta, context handoff) runs
+  as in an attended run.
+
+---
+
 ## STEP 1: Parse & Announce
 
 ```
@@ -94,6 +116,7 @@ mcp_get_relationships(model_name="sale.order")  # get related models
 ## STEP 4: Clarification Questions
 
 Present structured questions. Wait for user answers before proceeding.
+Unattended run: do not ask; record assumptions under `## Open questions` (see "Unattended input").
 
 ```
 📋 PLAN ANALYSIS — Clarification Questions
@@ -363,6 +386,8 @@ save_memory_tool(key="core_models", content="{models analyzed during MCP discove
 ---
 
 ## Gate Check Output (if docs/ already exists)
+
+Unattended run: no menu; a change request appends to the existing docs (see "Unattended input").
 
 ```
 ℹ️  PRD files already exist at {module_name}/docs/
