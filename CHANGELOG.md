@@ -5,6 +5,12 @@ track the `plugin/.claude-plugin/plugin.json` `version` field.
 
 ## Unreleased
 
+### Added
+- **Unattended plan input** (`CommandingSystem/plan_analysis_workflow.md`): runs started without a person
+  (ProKit Studio 0.5, CI) plan a new module from `docs/requirement_input.md` or merge a change request
+  `docs/change_requests/NNN.md` (`Status: new` → `planned`) without asking; assumptions and open
+  questions go under `## Open questions` in `docs/requirements.md`.
+
 ## 0.9.0 — 2026-11-25
 
 ### Fixed
