@@ -1,7 +1,7 @@
 # Odoo Agent Pro Kit — Agent Context
 
 This file is the canonical context document for any AI coding agent working in
-an Odoo 17/18/19 custom-app workspace bootstrapped with the Odoo Agent Pro Kit.
+an Odoo 17/18/19/20 custom-app workspace bootstrapped with the Odoo Agent Pro Kit.
 `CLAUDE.md`, `GEMINI.md`, and `.github/copilot-instructions.md` in this same
 workspace are thin pointers back to this file, so keep this one up to date and
 let the others stay short.
