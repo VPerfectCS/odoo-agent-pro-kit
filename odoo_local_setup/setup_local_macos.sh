@@ -3,11 +3,15 @@
 # macOS setup for Odoo 17, 18, 19, and 20 workspaces using uv and Python 3.12.
 #
 # Usage: ./setup_local_macos.sh [--versions 17,18,19] [--base-dir DIR]
-#                               [--db-host HOST] [--db-port PORT] [--force] [--dry-run]
+#                               [--db-host HOST] [--db-port PORT] [--skip-deps] [--skip-db]
+#                               [--force] [--dry-run]
+# ./bootstrap.sh runs this script on macOS.
 #
-# Odoo 20.0 needs PostgreSQL >= 16 (odoo/release.py MIN_PG_VERSION). If the local
-# server is older, point the 20 workspace at a separate PostgreSQL 16 server with
-# --db-port (for example a postgres:16 container published on 127.0.0.1:5436).
+# Odoo 20.0 needs PostgreSQL >= 16 (odoo/release.py MIN_PG_VERSION). When the local
+# server is older (or not running) and no --db-port was given, the script starts the
+# kit's own postgres:<min> Docker container `odoo-kit-pg<min>` on a free 127.0.0.1
+# port from 5440 (user/password odoo/odoo, volume odoo-kit-pg<min>-data) and writes
+# it into that workspace's config. Other PostgreSQL containers are never touched.
 
 set -e
 
@@ -17,6 +21,11 @@ VERSIONS="17,18,19"
 SUPPORTED_VERSIONS="17 18 19 20"
 DB_HOST="${DB_HOST:-localhost}"
 DB_PORT="${DB_PORT:-5432}"
+DB_PORT_SET=0
+DB_USER="${DB_USER:-odoo}"
+DB_PASSWORD="${DB_PASSWORD:-odoo}"
+SKIP_DEPS=0
+SKIP_DB=0
 FORCE=0
 DRY_RUN=0
 
@@ -51,7 +60,9 @@ Options:
   --versions LIST   Comma list of Odoo versions: ${SUPPORTED_VERSIONS// /,} (default: ${VERSIONS})
   --base-dir DIR    Directory holding <version>_workspace folders (default: ${BASE_DIR})
   --db-host HOST    PostgreSQL host written to the config (default: ${DB_HOST})
-  --db-port PORT    PostgreSQL port written to the config (default: ${DB_PORT})
+  --db-port PORT    PostgreSQL port written to the config (default: ${DB_PORT}); no Docker fallback
+  --skip-deps       Do not install Python 3.12 or uv (fail if missing)
+  --skip-db         Do not create the database role or start a PostgreSQL container
   --force           Overwrite an existing config/odoo.conf.<version>
   --dry-run         Print the plan and change nothing
   -h, --help        Show help
@@ -63,7 +74,9 @@ while [[ $# -gt 0 ]]; do
         --versions) VERSIONS="$2"; shift 2 ;;
         --base-dir) BASE_DIR="$2"; shift 2 ;;
         --db-host) DB_HOST="$2"; shift 2 ;;
-        --db-port) DB_PORT="$2"; shift 2 ;;
+        --db-port) DB_PORT="$2"; DB_PORT_SET=1; shift 2 ;;
+        --skip-deps) SKIP_DEPS=1; shift ;;
+        --skip-db) SKIP_DB=1; shift ;;
         --force) FORCE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -88,13 +101,17 @@ check_prerequisites() {
     fi
 
     # Check for python3.12
-    if ! command -v python3.12 &> /dev/null; then
+    if ! command -v python3.12 &> /dev/null && [ "${SKIP_DEPS}" -eq 1 ]; then
+        print_error "Python 3.12 not found (--skip-deps: not installing it)."; exit 1
+    elif ! command -v python3.12 &> /dev/null; then
         print_warning "Python 3.12 not found. Installing via Homebrew..."
         brew install python@3.12
     fi
 
     # Check for uv
-    if ! command -v uv &> /dev/null; then
+    if ! command -v uv &> /dev/null && [ "${SKIP_DEPS}" -eq 1 ]; then
+        print_error "uv not found (--skip-deps: not installing it)."; exit 1
+    elif ! command -v uv &> /dev/null; then
         print_warning "uv not found. Installing via curl..."
         curl -LsSf https://astral.sh/uv/install.sh | sh
         source "$HOME/.cargo/env" || true
@@ -140,6 +157,71 @@ check_postgres_version() {
     fi
 }
 
+# First free TCP port on 127.0.0.1 at or above $1.
+free_port() {
+    local p=$1
+    while (echo > "/dev/tcp/127.0.0.1/${p}") 2>/dev/null; do p=$((p + 1)); done
+    echo "${p}"
+}
+
+# Start (or reuse) the kit's own PostgreSQL <min_pg> container and point DB_* at it.
+start_pg_container() {
+    local min_pg=$1
+    local name="odoo-kit-pg${min_pg}"
+    local port="" published
+    if docker ps -a --format '{{.Names}}' | grep -qx "${name}"; then
+        print_step "Starting the kit's PostgreSQL ${min_pg} container ${name}..."
+        docker start "${name}" > /dev/null
+    else
+        port="$(free_port 5440)"
+        print_step "Starting PostgreSQL ${min_pg} in Docker: ${name} on 127.0.0.1:${port}..."
+        docker run -d --name "${name}" --restart unless-stopped \
+            -e POSTGRES_USER=odoo -e POSTGRES_PASSWORD=odoo \
+            -p "127.0.0.1:${port}:5432" -v "${name}-data:/var/lib/postgresql/data" \
+            "postgres:${min_pg}" > /dev/null
+    fi
+    published="$(docker port "${name}" 5432/tcp 2>/dev/null | head -1 | sed 's/.*://')"
+    [ -n "${published}" ] && port="${published}"
+    local i
+    for i in $(seq 1 30); do
+        docker exec "${name}" pg_isready -U odoo -q > /dev/null 2>&1 && break
+        sleep 1
+    done
+    DB_HOST=127.0.0.1; DB_PORT="${port}"; DB_USER=odoo; DB_PASSWORD=odoo
+    print_success "PostgreSQL ${min_pg} ready at ${DB_HOST}:${DB_PORT} (container ${name})."
+}
+
+# Make sure the database server suits this checkout and the role exists (sets DB_* for the config).
+ensure_db_server() {
+    local repo_dir=$1
+    local min_pg server_pg=""
+    if [ "${SKIP_DB}" -eq 1 ]; then
+        print_step "Skipping database setup (--skip-db)."
+        check_postgres_version "${repo_dir}"
+        return 0
+    fi
+    min_pg="$(sed -n 's/^MIN_PG_VERSION *= *\([0-9]*\).*/\1/p' "${repo_dir}/odoo/release.py" 2>/dev/null)"
+    command -v psql &> /dev/null && \
+        server_pg="$(psql -h "${DB_HOST}" -p "${DB_PORT}" -d postgres -Atc 'SHOW server_version_num' 2>/dev/null || true)"
+    if [ -n "${min_pg}" ] && [ "${DB_PORT_SET}" -eq 0 ] && { [ -z "${server_pg}" ] || [ "$((server_pg / 10000))" -lt "${min_pg}" ]; }; then
+        if command -v docker &> /dev/null && docker info > /dev/null 2>&1; then
+            [ -n "${server_pg}" ] && print_warning "Local PostgreSQL $((server_pg / 10000)) is older than the required ${min_pg}."
+            start_pg_container "${min_pg}"
+            return 0
+        fi
+        print_warning "Odoo needs PostgreSQL >= ${min_pg}: start Docker and run again, or pass --db-port for a newer server."
+        return 0
+    fi
+    if [ -n "${server_pg}" ]; then
+        if ! psql -h "${DB_HOST}" -p "${DB_PORT}" -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'" 2>/dev/null | grep -q 1; then
+            print_step "Creating PostgreSQL role ${DB_USER}..."
+            psql -h "${DB_HOST}" -p "${DB_PORT}" -d postgres -c "CREATE ROLE \"${DB_USER}\" WITH LOGIN SUPERUSER PASSWORD '${DB_PASSWORD}';" > /dev/null \
+                || print_warning "Could not create role ${DB_USER}; create it yourself or set DB_USER/DB_PASSWORD."
+        fi
+    fi
+    check_postgres_version "${repo_dir}"
+}
+
 # Determine the directory where the script is located
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
@@ -152,6 +234,8 @@ setup_workspace() {
     local config_src="${SCRIPT_DIR}/config/odoo.conf.${version}"
     local config_dest="${workspace_dir}/config/odoo.conf.${version}"
     local manage_script_src="${SCRIPT_DIR}/manage_modules.sh"
+    # Database settings are per workspace (Odoo 20 may get the Docker PostgreSQL, 17-19 the local one).
+    local DB_HOST="${DB_HOST}" DB_PORT="${DB_PORT}" DB_USER="${DB_USER}" DB_PASSWORD="${DB_PASSWORD}"
 
     print_step "Setting up Odoo ${version} workspace at ${workspace_dir}..."
 
@@ -202,17 +286,18 @@ setup_workspace() {
             || print_warning "Some requirements failed to install. This is common on macOS. Ensure core deps are working."
     fi
 
-    # 5. Configure Odoo (never clobber a customised config unless --force)
+    # 5. Database server for this checkout (role, or the kit's PostgreSQL container)
+    ensure_db_server "${repo_dir}"
+
+    # 6. Configure Odoo (never clobber a customised config unless --force)
     print_step "Generating configuration..."
     mkdir -p "$(dirname "${config_dest}")"
     if [ -f "${config_dest}" ] && [ "${FORCE}" -ne 1 ]; then
          print_warning "Keeping existing ${config_dest} (use --force to regenerate it)."
     elif [ -f "${config_src}" ]; then
-         local db_user="${DB_USER:-odoo}"
-         local db_pass="${DB_PASSWORD:-odoo}"
          sed -e "s|{{WORKSPACE_PATH}}|${workspace_dir}|g" \
-             -e "s|{{DB_USER}}|${db_user}|g" \
-             -e "s|{{DB_PASSWORD}}|${db_pass}|g" \
+             -e "s|{{DB_USER}}|${DB_USER}|g" \
+             -e "s|{{DB_PASSWORD}}|${DB_PASSWORD}|g" \
              -e "s|{{DB_HOST}}|${DB_HOST}|g" \
              -e "s|{{DB_PORT}}|${DB_PORT}|g" \
              "${config_src}" > "${config_dest}"
@@ -222,7 +307,7 @@ setup_workspace() {
          # We continue, but this is bad
     fi
 
-    # 6. Copy Manager Script (back up a differing copy first)
+    # 7. Copy Manager Script (back up a differing copy first)
     if [ -f "${manage_script_src}" ]; then
         local manage_dest="${workspace_dir}/manage_modules.sh"
         if [ -f "${manage_dest}" ] && ! cmp -s "${manage_script_src}" "${manage_dest}"; then
@@ -236,7 +321,7 @@ setup_workspace() {
         print_error "manage_modules.sh not found at ${manage_script_src}! Copy failed."
     fi
 
-    # 7. Let manage_modules.sh find this kit's MCP launcher (plugin/odoo_mcp).
+    # 8. Let manage_modules.sh find this kit's MCP launcher (plugin/odoo_mcp).
     local env_file="${workspace_dir}/.env"
     local kit_home
     kit_home="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -245,8 +330,6 @@ setup_workspace() {
         chmod 600 "${env_file}"
         print_success "Recorded ODOO_AGENT_PRO_KIT_HOME in ${env_file} (MCP launcher discovery)"
     fi
-
-    check_postgres_version "${repo_dir}"
 
     print_success "Odoo ${version} setup complete!"
 }

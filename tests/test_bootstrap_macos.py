@@ -1,0 +1,121 @@
+"""macOS bootstrap: ./bootstrap.sh must work on a Mac.
+
+Found 2026-12-15 while preparing the ProKit setup video on an Intel Mac: bootstrap.sh always ran the
+Linux script (apt-get, `sudo useradd odoo`, `sudo -u postgres`), and setup_local_macos.sh created no
+database role and left Odoo 20 (MIN_PG_VERSION 16) on an older Homebrew PostgreSQL.
+"""
+from __future__ import annotations
+
+import shutil
+import socket
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+MAC = REPO / "odoo_local_setup" / "setup_local_macos.sh"
+
+
+def _fn(name: str) -> str:
+    body = MAC.read_text()
+    start = body.index(f"{name}() {{")
+    return body[start:body.index("\n}\n", start) + 3]
+
+
+def _fake_bin(tmp: Path, name: str, script: str) -> None:
+    p = tmp / "bin" / name
+    p.parent.mkdir(exist_ok=True)
+    p.write_text("#!/bin/bash\n" + script)
+    p.chmod(0o755)
+
+
+def _fake_kit(tmp: Path) -> Path:
+    kit = tmp / "kit"
+    (kit / "odoo_local_setup").mkdir(parents=True)
+    (kit / "context-templates").mkdir()
+    shutil.copy(REPO / "bootstrap.sh", kit / "bootstrap.sh")
+    for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "copilot-instructions.md"):
+        (kit / "context-templates" / name).write_text(name)
+    for script in ("bootstrap_odoo_env.sh", "setup_local_macos.sh"):
+        p = kit / "odoo_local_setup" / script
+        p.write_text(f'#!/bin/bash\necho "{script} $*" >> "{tmp}/calls"\n')
+        p.chmod(0o755)
+    return kit
+
+
+def _run_bootstrap(tmp: Path, os_name: str, *args: str) -> list[str]:
+    kit = _fake_kit(tmp)
+    _fake_bin(tmp, "uname", f'echo {os_name}\n')
+    env = {"PATH": f"{tmp}/bin:/usr/bin:/bin", "HOME": str(tmp)}
+    subprocess.run(["bash", str(kit / "bootstrap.sh"), "--base-dir", str(tmp / "ws"), *args],
+                   check=True, env=env, capture_output=True, text=True)
+    return (tmp / "calls").read_text().splitlines()
+
+
+def test_bootstrap_runs_macos_script_on_darwin(tmp_path):
+    calls = _run_bootstrap(tmp_path, "Darwin", "--versions", "20", "--skip-db")
+    assert calls == [f"setup_local_macos.sh --base-dir {tmp_path}/ws --versions 20 --skip-db"]
+    assert (tmp_path / "ws" / "20_workspace" / "AGENTS.md").read_text() == "AGENTS.md"
+
+
+def test_bootstrap_runs_linux_script_on_linux(tmp_path):
+    calls = _run_bootstrap(tmp_path, "Linux", "--versions", "19", "--skip-deps")
+    assert calls == [f"bootstrap_odoo_env.sh --base-dir {tmp_path}/ws --versions 19 --skip-deps"]
+
+
+def test_macos_script_accepts_bootstrap_flags_and_has_valid_syntax():
+    subprocess.run(["bash", "-n", str(MAC)], check=True)
+    body = MAC.read_text()
+    assert "--skip-deps)" in body and "--skip-db)" in body
+
+
+def test_free_port_skips_a_listening_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        busy = s.getsockname()[1]
+        out = subprocess.run(["bash", "-c", _fn("free_port") + f"\nfree_port {busy}"],
+                             capture_output=True, text=True, check=True)
+    assert int(out.stdout.strip()) > busy
+
+
+def test_pg_container_started_when_local_server_too_old(tmp_path):
+    log = tmp_path / "docker.log"
+    # No container yet: `docker ps -a` lists nothing, `docker run` is recorded, pg_isready succeeds.
+    _fake_bin(tmp_path, "docker", f'echo "$*" >> "{log}"\n'
+              'case "$1" in ps|port) exit 0;; esac\nexit 0\n')
+    script = "\n".join([
+        "print_step(){ :; }; print_success(){ :; }; print_warning(){ echo WARN $1; }; print_error(){ echo ERR $1; }",
+        _fn("free_port"), _fn("start_pg_container"),
+        'DB_HOST=localhost; DB_PORT=5432; DB_USER=me; DB_PASSWORD=x',
+        "start_pg_container 16",
+        'echo "$DB_HOST $DB_PORT $DB_USER $DB_PASSWORD"',
+    ])
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True,
+                         env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin"})
+    host, port, user, pw = out.stdout.strip().splitlines()[-1].split()
+    assert (host, user, pw) == ("127.0.0.1", "odoo", "odoo") and int(port) >= 5440
+    run = [l for l in log.read_text().splitlines() if l.startswith("run ")][0]
+    assert "--name odoo-kit-pg16" in run and f"127.0.0.1:{port}:5432" in run
+    assert "odoo-kit-pg16-data:/var/lib/postgresql/data" in run and "postgres:16" in run
+
+
+def test_existing_pg_container_is_reused(tmp_path):
+    log = tmp_path / "docker.log"
+    _fake_bin(tmp_path, "docker", f'echo "$*" >> "{log}"\n'
+              'case "$1" in ps) echo odoo-kit-pg16;; port) echo 127.0.0.1:5441;; esac\nexit 0\n')
+    script = "\n".join([
+        "print_step(){ :; }; print_success(){ :; }; print_warning(){ :; }; print_error(){ :; }",
+        _fn("free_port"), _fn("start_pg_container"),
+        "start_pg_container 16", 'echo "$DB_PORT"',
+    ])
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True,
+                         env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin"})
+    assert out.stdout.strip().splitlines()[-1] == "5441"
+    assert not any(l.startswith("run ") for l in log.read_text().splitlines())
+
+
+def test_never_reuses_a_foreign_postgres_container():
+    # Only the kit's own odoo-kit-pg<N> container is started or reused; other containers (client data) are never touched.
+    fn = _fn("start_pg_container")
+    assert 'name="odoo-kit-pg${min_pg}"' in fn
+    assert "docker rm" not in fn and "docker stop" not in fn

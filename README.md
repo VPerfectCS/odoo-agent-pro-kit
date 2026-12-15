@@ -38,8 +38,9 @@ for Odoo 17.0, 18.0, 19.0, and 20.0 — without building any of it from scratch.
 > (JSON-RPC 2.0, port 8768) and hook lint rules L7–L18 (`ir.access`, `mail_tracking`, Material
 > Symbols, removed `toggle_active`/`get_param`/`_table_query`/`ir.attachment.datas`, `BinaryValue`)
 > cover 20.0. Local 20 workspaces need Python ≥ 3.12 and **PostgreSQL ≥ 16**: on Linux
-> `./bootstrap.sh --versions 20` (Ubuntu 24.04 ships both), on macOS
-> `odoo_local_setup/setup_local_macos.sh --versions 20 --db-port <pg16-port>`. Odoo's own MCP
+> `./bootstrap.sh --versions 20` (Ubuntu 24.04 ships both); on macOS the same command starts the
+> kit's own `postgres:16` Docker container (`odoo-kit-pg16`, free 127.0.0.1 port from 5440) when
+> the Homebrew server is older, or pass `--db-port <pg16-port>` to the macOS script. Odoo's own MCP
 > server (`ai_mcp`) is Enterprise-only, so Community projects use the kit's `odoo_mcp`, which on
 > 19/20 talks to Odoo's External JSON-2 API (`/json/2`, bearer API key) once
 > `./manage_modules.sh mcp-apikey` has stored `ODOO20_API_KEY` in the workspace `.env`
@@ -70,10 +71,10 @@ cd odoo-agent-pro-kit
 
 This bootstraps a local Odoo 19.0 workspace under `~/odoo-workspaces/19_workspace`
 and copies the agent context templates into it. See `./bootstrap.sh --help` for
-multi-version setup. `bootstrap.sh` uses `apt` (Ubuntu/Debian); on macOS use
-`odoo_local_setup/setup_local_macos.sh`.
+multi-version setup. On Ubuntu/Debian `bootstrap.sh` uses `apt`; on macOS it runs
+`odoo_local_setup/setup_local_macos.sh` (Homebrew, uv; Docker for PostgreSQL 16 when needed).
 
-Odoo 20 with live MCP model discovery, on Linux:
+Odoo 20 with live MCP model discovery (Linux or macOS):
 
 ```bash
 ./bootstrap.sh --versions 20
