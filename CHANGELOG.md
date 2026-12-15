@@ -6,6 +6,11 @@ track the `plugin/.claude-plugin/plugin.json` `version` field.
 ## Unreleased
 
 ### Added
+- **macOS bootstrap**: `./bootstrap.sh` runs `odoo_local_setup/setup_local_macos.sh` on macOS (it ran the
+  apt/`sudo useradd` Linux script before). The macOS script takes `--skip-deps`/`--skip-db`, creates the
+  database role on the local server, and when that server is older than the checkout's `MIN_PG_VERSION`
+  (Odoo 20: 16) starts the kit's own `postgres:<min>` container `odoo-kit-pg<min>` on a free 127.0.0.1
+  port from 5440 and writes it into that workspace's config; other containers are never touched.
 - **Unattended plan input** (`CommandingSystem/plan_analysis_workflow.md`): runs started without a person
   (ProKit Studio 0.5, CI) plan a new module from `docs/requirement_input.md` or merge a change request
   `docs/change_requests/NNN.md` (`Status: new` → `planned`) without asking; assumptions and open

@@ -13,7 +13,9 @@ usage() {
 Usage: ./bootstrap.sh [--versions LIST] [--base-dir DIR] [--skip-deps] [--skip-db]
 
 One-command entrypoint: bootstraps local Odoo workspace(s) via
-odoo_local_setup/bootstrap_odoo_env.sh, copies context-templates/ into each
+odoo_local_setup/bootstrap_odoo_env.sh (Linux) or setup_local_macos.sh (macOS:
+Homebrew PostgreSQL, or a postgres:<min> Docker container when the local server
+is older than the Odoo version needs), copies context-templates/ into each
 new workspace, and prints next steps for installing the agent plugin.
 
 Options:
@@ -40,7 +42,12 @@ echo "==> Bootstrapping Odoo workspace(s) [$VERSIONS] under $BASE_DIR"
 bootstrap_args=(--base-dir "$BASE_DIR" --versions "$VERSIONS")
 [ "$SKIP_DEPS" -eq 1 ] && bootstrap_args+=(--skip-deps)
 [ "$SKIP_DB" -eq 1 ] && bootstrap_args+=(--skip-db)
-"$REPO_ROOT/odoo_local_setup/bootstrap_odoo_env.sh" "${bootstrap_args[@]}"
+if [ "$(uname -s)" = "Darwin" ]; then
+  # macOS: Homebrew/uv setup; no apt, no `odoo` system user, no `sudo -u postgres`.
+  "$REPO_ROOT/odoo_local_setup/setup_local_macos.sh" "${bootstrap_args[@]}"
+else
+  "$REPO_ROOT/odoo_local_setup/bootstrap_odoo_env.sh" "${bootstrap_args[@]}"
+fi
 
 IFS=',' read -ra VERSION_LIST <<< "$VERSIONS"
 for v in "${VERSION_LIST[@]}"; do
