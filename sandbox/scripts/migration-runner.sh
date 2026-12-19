@@ -32,7 +32,7 @@
 # BASELINE_FREEZE_FILE is a results/requirements-freeze.txt recorded on --from, replayed as pins.
 #
 # Usage: migration-runner.sh --groups FILE --from 19 --to 20 --out DIR
-#          [--stages "baseline plan code test verify"] [--agent codex|claude] [--model M]
+#          [--stages "baseline plan code test verify"] [--agent codex|claude|agy] [--model M]
 #          [--stage-budget-usd N] [--group-budget-seconds N] [--stage-timeout SECONDS] [--parallel]
 #          [--rerun "STAGE ..."]   (run these stages again even when an earlier run finished them)
 # Environment: SANDBOXCTL, SANDBOX_SESSIONS_DIR and AGENT_CMD (the agent command; the prompt is
@@ -67,7 +67,7 @@ done
 [ -n "$GROUPS_FILE" ] && [ -f "$GROUPS_FILE" ] || usage "--groups FILE is required"
 [[ "$FROM" =~ ^[0-9]+$ && "$TO" =~ ^[0-9]+$ ]] || usage "--from and --to take a major Odoo version (e.g. 19 20)"
 [ -n "$OUT" ] || usage "--out DIR is required"
-case "$AGENT" in codex|claude) ;; *) usage "--agent is codex or claude";; esac
+case "$AGENT" in codex|claude|agy) ;; *) usage "--agent is codex, claude or agy";; esac
 for stage in $STAGES; do
   case "$stage" in baseline|plan|code|test|verify) ;; *) usage "unknown stage: $stage";; esac
 done
@@ -80,6 +80,11 @@ if [ -n "${AGENT_CMD:-}" ]; then
   read -r -a AGENT_ARGV <<< "$AGENT_CMD"
 elif [ "$AGENT" = codex ]; then
   AGENT_ARGV=(codex exec --skip-git-repo-check)
+elif [ "$AGENT" = agy ]; then
+  # Antigravity CLI: the kit comes from `agy plugin install <kit>/plugin` (bootstrap.sh does it); the prompt follows -p.
+  AGENT_ARGV=(agy --dangerously-skip-permissions)
+  [ -n "$MODEL" ] && AGENT_ARGV+=(--model "$MODEL")
+  AGENT_ARGV+=(-p)
 else
   AGENT_ARGV=(claude -p --plugin-dir "$KIT/plugin" --dangerously-skip-permissions)
   [ -n "$MODEL" ] && AGENT_ARGV+=(--model "$MODEL")

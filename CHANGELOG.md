@@ -6,6 +6,12 @@ track the `plugin/.claude-plugin/plugin.json` `version` field.
 ## Unreleased
 
 ### Added
+- **Antigravity CLI (`agy`)**: `./bootstrap.sh` installs the kit plugin into agy when it is on PATH
+  (`agy plugin install` converts the Claude Code plugin: skills, the five commands as skills, hooks), from a
+  copy without `.venv`/caches because agy refuses symlinks that leave the plugin; `--skip-agent-plugins`
+  turns it off. `sandbox/scripts/migration-runner.sh --agent agy` runs `agy --dangerously-skip-permissions
+  [--model M] -p PROMPT`. `integrations/antigravity/INSTALL.md` gets a CLI section; README lists it.
+  `sandbox-agent` stays codex/claude/copilot (Docker `sbx` agent images).
 - **macOS bootstrap**: `./bootstrap.sh` runs `odoo_local_setup/setup_local_macos.sh` on macOS (it ran the
   apt/`sudo useradd` Linux script before). The macOS script takes `--skip-deps`/`--skip-db`, creates the
   database role on the local server, and when that server is older than the checkout's `MIN_PG_VERSION`

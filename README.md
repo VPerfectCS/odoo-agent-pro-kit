@@ -124,7 +124,11 @@ so the next session loads the new code. See
 **Codex:** copy `context-templates/AGENTS.md` into your project root (Codex
 reads it natively). See `integrations/codex/INSTALL.md`.
 
-**Cursor, Antigravity, VS Code, GitHub Copilot:** see the matching
+**Antigravity CLI (`agy`):** `agy plugin install ~/odoo-agent-pro-kit/plugin` installs the
+skills, the five lifecycle commands and the hooks (`./bootstrap.sh` runs it when `agy` is on
+your PATH). See `integrations/antigravity/INSTALL.md`.
+
+**Cursor, Antigravity IDE, VS Code, GitHub Copilot:** see the matching
 `integrations/<tool>/INSTALL.md`.
 
 ## What's included
