@@ -119,3 +119,33 @@ def test_never_reuses_a_foreign_postgres_container():
     fn = _fn("start_pg_container")
     assert 'name="odoo-kit-pg${min_pg}"' in fn
     assert "docker rm" not in fn and "docker stop" not in fn
+
+
+def _kit_with_plugin(tmp: Path) -> Path:
+    kit = _fake_kit(tmp)
+    (kit / "plugin" / ".claude-plugin").mkdir(parents=True)
+    (kit / "plugin" / ".claude-plugin" / "plugin.json").write_text("{}")
+    (kit / "plugin" / ".venv").mkdir()
+    (kit / "plugin" / ".venv" / "python").symlink_to("/usr/bin/python3")  # agy refuses links out of the plugin
+    _fake_bin(tmp, "uname", "echo Darwin\n")
+    _fake_bin(tmp, "agy", f'echo "agy $*" >> "{tmp}/agy_calls"\n'
+                          f'[ -e "$3/.claude-plugin/plugin.json" ] && [ ! -e "$3/.venv" ] && echo clean >> "{tmp}/agy_calls"\n')
+    return kit
+
+
+def test_bootstrap_installs_kit_plugin_into_agy_from_a_clean_copy(tmp_path):
+    kit = _kit_with_plugin(tmp_path)
+    out = subprocess.run(["bash", str(kit / "bootstrap.sh"), "--base-dir", str(tmp_path / "ws"), "--versions", "19"],
+                         check=True, env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(tmp_path)},
+                         capture_output=True, text=True).stdout
+    calls = (tmp_path / "agy_calls").read_text().splitlines()
+    assert calls[0].startswith("agy plugin install ") and calls[0].endswith("/plugin") and calls[1] == "clean"
+    assert "Antigravity CLI (agy): installed above" in out
+
+
+def test_skip_agent_plugins_leaves_agy_alone(tmp_path):
+    kit = _kit_with_plugin(tmp_path)
+    subprocess.run(["bash", str(kit / "bootstrap.sh"), "--base-dir", str(tmp_path / "ws"), "--skip-agent-plugins"],
+                   check=True, env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(tmp_path)},
+                   capture_output=True, text=True)
+    assert not (tmp_path / "agy_calls").exists()

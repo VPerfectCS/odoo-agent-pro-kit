@@ -224,3 +224,22 @@ def test_rerun_repeats_a_finished_stage_on_purpose(tmp_path, env):
     assert result.returncode == 0, result.stderr
     assert "--version 19" not in calls(tmp_path) and "--version 20" in calls(tmp_path)
     assert [s["status"] for s in stage_status(tmp_path, "c", "verify")] == ["done", "done"]
+
+
+def test_agy_agent_runs_antigravity_cli_with_the_prompt_after_p(tmp_path, env):
+    """--agent agy: `agy --dangerously-skip-permissions [--model M] -p PROMPT` (no `--` before the prompt)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    executable(bindir / "agy", '#!/bin/bash\nprintf "%s\\n" "$@" > "$FAKE_CALLS.agy"\nexit 0\n')
+    groups = groups_file(tmp_path, ("c", ["mod_one"]))
+    agy_env = {k: v for k, v in env.items() if k != "AGENT_CMD"}
+    agy_env["PATH"] = f"{bindir}:{agy_env['PATH']}"
+    run(tmp_path, agy_env, groups, "--stages", "plan", "--agent", "agy", "--model", "m1")
+    argv = (tmp_path / "calls.txt.agy").read_text().splitlines()
+    assert argv[:4] == ["--dangerously-skip-permissions", "--model", "m1", "-p"]
+    assert "plan_analysis_workflow.md" in "\n".join(argv[4:])
+
+
+def test_unknown_agent_is_a_usage_error(tmp_path, env):
+    groups = groups_file(tmp_path, ("c", ["mod_one"]))
+    assert run(tmp_path, env, groups, "--agent", "gemini").returncode == 2
