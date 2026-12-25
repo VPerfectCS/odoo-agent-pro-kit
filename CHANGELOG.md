@@ -5,6 +5,13 @@ track the `plugin/.claude-plugin/plugin.json` `version` field.
 
 ## Unreleased
 
+### Fixed
+- **`manage_modules.sh start` works right after the bootstrap.** The Linux bootstrap creates an empty database, and
+  Odoo sets up only a database it creates itself, so the first start answered 500 (`relation "ir_module_module" does
+  not exist`). `start` and `restart` now install `base` into an empty database, and refuse one that holds another
+  program's tables. An existing workspace keeps its own copy of the script: copy
+  `odoo_local_setup/manage_modules.sh` into it.
+
 ### Added
 - **Antigravity CLI (`agy`)**: `./bootstrap.sh` installs the kit plugin into agy when it is on PATH
   (`agy plugin install` converts the Claude Code plugin: skills, the five commands as skills, hooks), from a

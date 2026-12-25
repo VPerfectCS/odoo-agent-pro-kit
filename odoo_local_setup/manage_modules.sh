@@ -867,6 +867,44 @@ run_tests() {
     ./odoo-bin -c "$CONFIG_FILE" -d "$DATABASE" -i "$modules" --test-enable --stop-after-init --log-level=test
 }
 
+# Print what $DATABASE holds: ready (Odoo is set up), empty, other (tables of another program), missing, or
+# unknown. Uses the venv's psycopg2 with the connection of $CONFIG_FILE, so it checks the server Odoo will use.
+database_state() {
+    "$ODOO_DIR/.venv/bin/python" - "$CONFIG_FILE" "$DATABASE" 2>/dev/null <<'PY' || echo unknown
+import configparser, sys
+import psycopg2
+
+conf = configparser.RawConfigParser()
+conf.read(sys.argv[1])
+options = dict(conf["options"]) if conf.has_section("options") else {}
+args = {"dbname": sys.argv[2], "connect_timeout": 10}
+for name in ("host", "port", "user", "password"):
+    value = options.get("db_" + name, "").strip()
+    if value and value != "False":
+        args[name] = value
+try:
+    connection = psycopg2.connect(**args)
+except psycopg2.OperationalError as error:
+    print("missing" if "does not exist" in str(error) and "database" in str(error) else "unknown")
+    sys.exit()
+cursor = connection.cursor()
+cursor.execute("SELECT to_regclass('public.ir_module_module') IS NOT NULL")
+if cursor.fetchone()[0]:
+    print("ready")
+else:
+    # A failed first start leaves Odoo's own orm_signaling_* tables; extensions bring tables too.
+    cursor.execute("""
+        SELECT count(*) FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm')
+          AND c.relname !~ '^orm_signaling_'
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+    """)
+    print("other" if cursor.fetchone()[0] else "empty")
+connection.close()
+PY
+}
+
 start_server() {
     echo -e "${BLUE}========================================${NC}"
     echo -e "${BLUE}STARTING ODOO ${ODOO_VERSION} SERVER${NC}"
@@ -875,7 +913,23 @@ start_server() {
     validate_setup || return 1
     kill_odoo_processes
     setup_environment || return 1
-    
+
+    # Odoo sets up only a database it creates itself. The bootstrap creates an empty one, and a plain start
+    # on that answers every page with 500 (relation "ir_module_module" does not exist).
+    local init_args=()
+    case "$(database_state)" in
+        empty)
+            echo -e "${YELLOW}📦 First start: setting up database '$DATABASE' (module base). This takes a minute or two;${NC}"
+            echo -e "${YELLOW}   open the page once the log says 'Registry loaded'.${NC}"
+            init_args=(-i base)
+            ;;
+        other)
+            echo -e "${RED}❌ '$DATABASE' is not an Odoo database: it holds tables of another program.${NC}"
+            echo -e "${RED}   Set ODOO_DB_NAME to another database name.${NC}"
+            return 1
+            ;;
+    esac
+
     # Start MCP server dynamically
     local version="${ODOO_VERSION}.0"
     local mcp_script
@@ -897,7 +951,7 @@ start_server() {
         echo -e "${YELLOW}Running as user 'root' is a security risk.${NC}"
         # We will still run it, but usually this is discouraged. 
     fi
-    ./odoo-bin -c "$CONFIG_FILE" -d "$DATABASE" --log-level=info
+    ./odoo-bin -c "$CONFIG_FILE" -d "$DATABASE" ${init_args[@]+"${init_args[@]}"} --log-level=info
 }
 
 stop_server() {
