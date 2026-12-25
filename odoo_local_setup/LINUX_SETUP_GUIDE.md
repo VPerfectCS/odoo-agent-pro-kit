@@ -28,6 +28,7 @@ cd ~/odoo-workspaces/20_workspace
 
 - Odoo 20 needs **PostgreSQL >= 16** and **Python >= 3.12**. Ubuntu 24.04's packages satisfy both;
   on 22.04 or older point `--db-host/--db-port` at a PostgreSQL 16 server.
+- The first `start` on the empty database installs `base` and takes a minute or two.
 - `uv` is installed as a standalone binary in `~/.local/bin`: Ubuntu 23.04+ refuses `pip install`
   into the system Python (PEP 668).
 - The bootstrap starts PostgreSQL itself when it is not running (containers, WSL).
