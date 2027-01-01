@@ -16,6 +16,9 @@
 
 set -e
 
+# psql must not wait forever for a program on the port that never answers.
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-5}"
+
 BASE_DIR="${HOME}/odoo-workspaces"
 PYTHON_VERSION="3.12"
 VERSIONS="17,18,19"

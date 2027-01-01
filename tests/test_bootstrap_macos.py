@@ -152,7 +152,8 @@ def test_skip_agent_plugins_leaves_agy_alone(tmp_path):
 
 
 def _ensure_db(tmp: Path, *, min_pg: str, port: int, port_set: int = 0, docker: bool = True) -> str:
-    """Run ensure_db_server on a Mac without psql; returns what it did."""
+    """Run ensure_db_server with the script's own psql timeout; returns what it did."""
+    timeout = next(line for line in MAC.read_text().splitlines() if line.startswith("export PGCONNECT_TIMEOUT="))
     repo = tmp / "odoo-src"
     (repo / "odoo").mkdir(parents=True)
     (repo / "odoo" / "release.py").write_text(f"MIN_PG_VERSION = {min_pg}\n" if min_pg else "version = 1\n")
@@ -160,11 +161,11 @@ def _ensure_db(tmp: Path, *, min_pg: str, port: int, port_set: int = 0, docker: 
     script = "\n".join([
         "print_step(){ :; }; print_success(){ :; }; print_warning(){ echo WARN $1; }; print_error(){ echo ERR $1; }",
         "start_pg_container(){ echo container $1; }; check_postgres_version(){ :; }",
-        _fn("ensure_db_server"),
+        timeout, _fn("ensure_db_server"),
         f"SKIP_DB=0; DB_HOST=127.0.0.1; DB_PORT={port}; DB_PORT_SET={port_set}; DB_USER=odoo; DB_PASSWORD=odoo",
         f'ensure_db_server "{repo}"',
     ])
-    return subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=True,
+    return subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=True, timeout=60,
                           env={"PATH": f"{tmp}/bin:/usr/bin:/bin"}).stdout
 
 
