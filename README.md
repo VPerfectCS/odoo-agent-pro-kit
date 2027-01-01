@@ -81,6 +81,7 @@ Odoo 20 with live MCP model discovery (Linux or macOS):
 cd ~/odoo-workspaces/20_workspace
 ./manage_modules.sh install sale_management   # installs and runs the modules' tests
 ./manage_modules.sh start                     # Odoo :8110; the MCP server starts on :8768
+./manage_modules.sh ensure                    # the same in the background, only when they are down
 ./manage_modules.sh mcp-apikey                # scope 'rpc' API key -> ODOO20_API_KEY in .env
 ./manage_modules.sh mcp-stop && ./manage_modules.sh mcp-start   # MCP now uses /json/2
 ```

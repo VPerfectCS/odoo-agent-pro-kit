@@ -11,9 +11,13 @@
 # server is older (or not running) and no --db-port was given, the script starts the
 # kit's own postgres:<min> Docker container `odoo-kit-pg<min>` on a free 127.0.0.1
 # port from 5440 (user/password odoo/odoo, volume odoo-kit-pg<min>-data) and writes
-# it into that workspace's config. Other PostgreSQL containers are never touched.
+# it into that workspace's config. Odoo 17-19 name no minimum: they use the local server, and the
+# same PostgreSQL 16 container when nothing listens there. Other PostgreSQL containers are never touched.
 
 set -e
+
+# psql must not wait forever for a program on the port that never answers.
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-5}"
 
 BASE_DIR="${HOME}/odoo-workspaces"
 PYTHON_VERSION="3.12"
@@ -114,7 +118,9 @@ check_prerequisites() {
     elif ! command -v uv &> /dev/null; then
         print_warning "uv not found. Installing via curl..."
         curl -LsSf https://astral.sh/uv/install.sh | sh
-        source "$HOME/.cargo/env" || true
+        # The installer puts uv in ~/.local/bin (older ones: ~/.cargo/bin), which this shell does not know yet.
+        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+        command -v uv &> /dev/null || { print_error "uv was installed but is not in ~/.local/bin; open a new terminal and run this again."; exit 1; }
     fi
 
     # Check for git
@@ -203,6 +209,10 @@ ensure_db_server() {
     min_pg="$(sed -n 's/^MIN_PG_VERSION *= *\([0-9]*\).*/\1/p' "${repo_dir}/odoo/release.py" 2>/dev/null)"
     command -v psql &> /dev/null && \
         server_pg="$(psql -h "${DB_HOST}" -p "${DB_PORT}" -d postgres -Atc 'SHOW server_version_num' 2>/dev/null || true)"
+    # Odoo 17-19 name no minimum. Without any local server they get the container too.
+    if [ -z "${min_pg}" ] && [ -z "${server_pg}" ] && ! (echo > "/dev/tcp/${DB_HOST}/${DB_PORT}") 2>/dev/null; then
+        min_pg=16
+    fi
     if [ -n "${min_pg}" ] && [ "${DB_PORT_SET}" -eq 0 ] && { [ -z "${server_pg}" ] || [ "$((server_pg / 10000))" -lt "${min_pg}" ]; }; then
         if command -v docker &> /dev/null && docker info > /dev/null 2>&1; then
             [ -n "${server_pg}" ] && print_warning "Local PostgreSQL $((server_pg / 10000)) is older than the required ${min_pg}."

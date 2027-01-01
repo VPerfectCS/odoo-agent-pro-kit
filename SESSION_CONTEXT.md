@@ -32,6 +32,18 @@ Before changing files:
 - Last context update: 2026-10-15 (issues #3 and #4 fixed: `module test` no longer passes on an empty run; failed module operation logs carry the Odoo traceback) — **Phases 0–12 complete**; the next task is an owner decision (see "Next task").
 
 
+## Follow-up — `manage_modules.sh ensure`, test result line, new-Mac setup (2027-01-01, branch `fix/manage-modules-ensure`)
+
+Not a Docker Sandbox phase. ProKit Studio called `manage_modules.sh ensure` and read `TEST RESULT:`, but both existed only
+in one local workspace copy. Now published here, with a wait until the login page answers. `setup_local_macos.sh` finds a
+fresh `uv` and gives Odoo 17-19 the PostgreSQL 16 container when no local server listens.
+
+- macOS (Intel), bash 3.2: `./scripts/validate.sh` passed, 586 tests. Live on Odoo 20 with an empty database: `ensure`
+  started Odoo and the MCP server in 100 s (login page 200), the second call changed nothing; `test` reported a passing
+  module, a repeat on the installed module and a failing test correctly. Test database removed.
+- The 17-19 database fallback ran against real Docker with the existing container. Not run: a full setup on a clean Mac.
+- Existing workspaces keep their own script copy; copy the new one in to get `ensure`.
+
 ## Follow-up — GitHub issues #3 and #4 (2026-10-15)
 
 Not a new phase: two sandbox bugs filed by the owner on 2026-10-11 against `f9a3ef9`.
