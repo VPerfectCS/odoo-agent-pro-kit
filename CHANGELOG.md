@@ -11,8 +11,17 @@ track the `plugin/.claude-plugin/plugin.json` `version` field.
   not exist`). `start` and `restart` now install `base` into an empty database, and refuse one that holds another
   program's tables. An existing workspace keeps its own copy of the script: copy
   `odoo_local_setup/manage_modules.sh` into it.
+- **`manage_modules.sh test` tests an installed module too, and only the named modules.** With `-i` alone an
+  installed module ran 0 tests, and a first install also ran the tests of its dependencies. The local run ends with
+  one line, `TEST RESULT: passed|failed (...)`, and fails when no test ran, a test was skipped or the install failed.
+- **macOS setup on a new Mac.** `setup_local_macos.sh` finds the `uv` it has just installed (`~/.local/bin`), and
+  Odoo 17-19 get the kit's PostgreSQL 16 container when no local server listens (only Odoo 20 did).
 
 ### Added
+- **`manage_modules.sh ensure`**: starts Odoo in the background and this version's MCP server when they are down,
+  waits until the login page answers (a first start sets up the database), and prints `ODOO: ...` and `MCP: ...`.
+  It never restarts what already runs. `ODOO_ENSURE_TIMEOUT` (default 280 s) limits the wait. ProKit Studio calls it
+  before agent runs.
 - **Antigravity CLI (`agy`)**: `./bootstrap.sh` installs the kit plugin into agy when it is on PATH
   (`agy plugin install` converts the Claude Code plugin: skills, the five commands as skills, hooks), from a
   copy without `.venv`/caches because agy refuses symlinks that leave the plugin; `--skip-agent-plugins`

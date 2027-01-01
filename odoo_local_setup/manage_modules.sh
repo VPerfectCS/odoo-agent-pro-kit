@@ -667,6 +667,7 @@ show_usage() {
     echo -e "  ${YELLOW}update [modules]      ${NC}Update modules"
     echo -e "  ${YELLOW}test [modules]        ${NC}Run tests"
     echo -e "  ${YELLOW}start                 ${NC}Start Odoo server"
+    echo -e "  ${YELLOW}ensure                ${NC}Start Odoo in the background and the MCP server when they are down"
     echo -e "  ${YELLOW}stop                  ${NC}Stop Odoo server"
     echo -e "  ${YELLOW}restart               ${NC}Restart Odoo server"
     echo -e "  ${YELLOW}status                ${NC}Check system status"
@@ -864,7 +865,40 @@ run_tests() {
     setup_environment || return 1
     
     echo -e "${YELLOW}🧪 Running tests...${NC}"
-    ./odoo-bin -c "$CONFIG_FILE" -d "$DATABASE" -i "$modules" --test-enable --stop-after-init --log-level=test
+    # -i installs a new module, -u re-runs an installed one (with -i alone an installed module ran 0 tests).
+    # --test-tags keeps the run to these modules (first install of hr/mail used to run ~970 tests).
+    local tags run_log rc
+    tags="/$(echo "$modules" | sed 's/,/,\//g')"
+    mkdir -p "$TEST_LOG_DIR"
+    run_log="$TEST_LOG_DIR/test-$(date +%Y%m%d-%H%M%S).log"
+    # --logfile= sends the run to the terminal (and $run_log) instead of the server log file.
+    ./odoo-bin -c "$CONFIG_FILE" -d "$DATABASE" -i "$modules" -u "$modules" --test-enable \
+        --test-tags "$tags" --stop-after-init --log-level=test --logfile= 2>&1 | tee "$run_log"
+    rc=${PIPESTATUS[0]}
+    summarize_test_run "$run_log" "$rc"
+}
+
+# One machine-readable line for agents and ProKit: TEST RESULT: passed|failed (F failed, E errors, N tests).
+# No tests at all, a skipped test (Odoo counts it in N; e.g. a browser tour without websocket-client),
+# a failed install or a non-zero exit is a failure too.
+summarize_test_run() {
+    local log="$1" rc="$2" line failed errors total skipped
+    line=$(grep -E "[0-9]+ failed, [0-9]+ error\(s\) of [0-9]+ tests" "$log" | tail -1)
+    failed=$(echo "$line" | sed -nE 's/.* ([0-9]+) failed,.*/\1/p'); failed=${failed:-0}
+    errors=$(echo "$line" | sed -nE 's/.* ([0-9]+) error\(s\).*/\1/p'); errors=${errors:-0}
+    total=$(echo "$line" | sed -nE 's/.* of ([0-9]+) tests.*/\1/p'); total=${total:-0}
+    # grep -c exits 1 on no match; the script runs with errexit.
+    skipped=$(grep -cE "\.tests[.a-zA-Z0-9_]*: skipped " "$log" || true); skipped=${skipped:-0}
+    if [ "$rc" -eq 0 ] && [ "$failed" -eq 0 ] && [ "$errors" -eq 0 ] && [ "$total" -gt 0 ] && [ "$skipped" -eq 0 ] \
+        && ! grep -qE "CRITICAL|Failed to load registry|ParseError" "$log"; then
+        echo "TEST RESULT: passed ($failed failed, $errors errors, $total tests)"
+        return 0
+    fi
+    if [ "$skipped" -gt 0 ]; then
+        grep -E "\.tests[.a-zA-Z0-9_]*: skipped " "$log" | sed -E 's/.*: skipped /  skipped: /' | sort -u | head -20
+    fi
+    echo "TEST RESULT: failed ($failed failed, $errors errors, $skipped skipped, $total tests, exit $rc; log $log)"
+    return 1
 }
 
 # Print what $DATABASE holds: ready (Odoo is set up), empty, other (tables of another program), missing, or
@@ -903,6 +937,66 @@ else:
     print("other" if cursor.fetchone()[0] else "empty")
 connection.close()
 PY
+}
+
+# Odoo and this version's MCP server running, without holding the terminal (for agents and ProKit Studio).
+# "Running" means the login page answers: the port opens long before a first start has set up the database.
+# ProKit closes this step after 300 s, so the default wait stays below that.
+ensure_running() {
+    if [ "$ODOO_EXECUTOR" != "local" ]; then
+        echo -e "${RED}❌ ensure supports the local executor only${NC}"
+        return 1
+    fi
+    local mcp_port=$((8765 + ${ODOO_VERSION%%.*} - 17)) start_log="$LOG_DIR/ensure-start.log"
+    local deadline=$((SECONDS + ${ODOO_ENSURE_TIMEOUT:-280})) pid mcp_script
+    if port_open "$PORT"; then
+        # Never restart what is there: it may still be loading, or be another program.
+        until odoo_answers; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "ODOO: port $PORT is in use but the login page does not answer"
+                return 1
+            fi
+            sleep 2
+        done
+        echo "ODOO: up on $PORT"
+    else
+        nohup bash "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" start >"$start_log" 2>&1 </dev/null &
+        pid=$!
+        # No request before Odoo has begun to fill an empty database: it would answer 500.
+        until port_open "$PORT" && [ "$(database_state)" != "empty" ] && odoo_answers; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+                echo "ODOO: down, the start failed (see $start_log and $LOG_DIR)"
+                return 1
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "ODOO: not ready yet, still starting (see $start_log and $LOG_DIR)"
+                return 1
+            fi
+            sleep 2
+        done
+        echo "ODOO: started on $PORT"
+    fi
+    if ! port_open "$mcp_port"; then
+        mcp_script="$(resolve_mcp_script || true)"
+        if [ -n "$mcp_script" ]; then
+            run_mcp_script "$mcp_script" --start --version "${ODOO_VERSION}.0" >/dev/null 2>&1 </dev/null || true
+            sleep 2
+        fi
+    fi
+    if port_open "$mcp_port"; then echo "MCP: up on $mcp_port"; else echo "MCP: down on $mcp_port"; fi
+}
+
+port_open() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# Without curl an open port has to do.
+odoo_answers() {
+    command -v curl >/dev/null 2>&1 || { port_open "$PORT"; return; }
+    case "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://127.0.0.1:$PORT/web/login" 2>/dev/null)" in
+        200|302|303) return 0 ;;
+    esac
+    return 1
 }
 
 start_server() {
@@ -1137,6 +1231,9 @@ main() {
             ;;
         "start")
             start_server
+            ;;
+        "ensure")
+            ensure_running
             ;;
         "stop")
             stop_server

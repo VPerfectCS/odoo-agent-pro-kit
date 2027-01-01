@@ -149,3 +149,60 @@ def test_skip_agent_plugins_leaves_agy_alone(tmp_path):
                    check=True, env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(tmp_path)},
                    capture_output=True, text=True)
     assert not (tmp_path / "agy_calls").exists()
+
+
+def _ensure_db(tmp: Path, *, min_pg: str, port: int, port_set: int = 0, docker: bool = True) -> str:
+    """Run ensure_db_server on a Mac without psql; returns what it did."""
+    repo = tmp / "odoo-src"
+    (repo / "odoo").mkdir(parents=True)
+    (repo / "odoo" / "release.py").write_text(f"MIN_PG_VERSION = {min_pg}\n" if min_pg else "version = 1\n")
+    _fake_bin(tmp, "docker", f"exit {0 if docker else 1}\n")
+    script = "\n".join([
+        "print_step(){ :; }; print_success(){ :; }; print_warning(){ echo WARN $1; }; print_error(){ echo ERR $1; }",
+        "start_pg_container(){ echo container $1; }; check_postgres_version(){ :; }",
+        _fn("ensure_db_server"),
+        f"SKIP_DB=0; DB_HOST=127.0.0.1; DB_PORT={port}; DB_PORT_SET={port_set}; DB_USER=odoo; DB_PASSWORD=odoo",
+        f'ensure_db_server "{repo}"',
+    ])
+    return subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=True,
+                          env={"PATH": f"{tmp}/bin:/usr/bin:/bin"}).stdout
+
+
+def _closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_odoo_17_to_19_get_the_container_when_no_server_runs(tmp_path):
+    assert _ensure_db(tmp_path, min_pg="", port=_closed_port()).strip() == "container 16"
+
+
+def test_odoo_17_to_19_keep_a_running_server(tmp_path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert "container" not in _ensure_db(tmp_path, min_pg="", port=s.getsockname()[1])
+
+
+def test_chosen_port_never_starts_a_container(tmp_path):
+    assert "container" not in _ensure_db(tmp_path, min_pg="", port=_closed_port(), port_set=1)
+
+
+def test_without_docker_the_missing_server_is_named(tmp_path):
+    assert "start Docker" in _ensure_db(tmp_path, min_pg="", port=_closed_port(), docker=False)
+
+
+def test_uv_installed_by_the_script_is_found_in_the_same_run(tmp_path):
+    for name in ("brew", "python3.12", "git", "psql", "wkhtmltopdf"):
+        _fake_bin(tmp_path, name, "exit 0\n")
+    # The uv installer: writes ~/.local/bin/uv and changes no PATH of the running shell.
+    _fake_bin(tmp_path, "curl", "echo 'mkdir -p \"$HOME/.local/bin\"; printf \"#!/bin/sh\\necho uv-ok\\n\" > \"$HOME/.local/bin/uv\"; "
+                                "chmod +x \"$HOME/.local/bin/uv\"'\n")
+    script = "\n".join([
+        "set -e", "print_step(){ :; }; print_success(){ :; }; print_warning(){ :; }; print_error(){ echo ERR $1; }",
+        "SKIP_DEPS=0", _fn("check_prerequisites"), "check_prerequisites", "uv",
+    ])
+    out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True,
+                         env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert out.returncode == 0 and out.stdout.strip() == "uv-ok", out.stdout + out.stderr
